@@ -20,13 +20,14 @@ const isKafkaService = (component: ArchComponent): boolean => component.Class.pr
 
 /**
  * Checks that a `@Kafka` service (any component extending `AsenaKafkaService`) is injected only into
- * `@Service` and `@Config` components.
+ * `@Service`, `@Component` and `@Config` components.
  *
  * Producing and consuming belong in the service layer: a controller, WebSocket namespace, message
- * controller, schedule, middleware or other component that calls Kafka directly spreads topic names
- * and serialization across the edges of the application. `@Config` is allowed because handing the
- * `@Kafka` service to `KafkaMicroserviceTransport` from `transport()` is the documented way to reuse
- * its connection. Every dependency kind is checked: `@Inject`, `@Strategy` and a value import of the
+ * controller, schedule, middleware, post-processor or exception handler that calls Kafka directly
+ * spreads topic names and serialization across the edges of the application. A plain `@Component`
+ * helper that wraps Kafka is part of that layer. `@Config` is allowed because handing the `@Kafka`
+ * service to `KafkaMicroserviceTransport` from `transport()` is the documented way to reuse its
+ * connection. Every dependency kind is checked: `@Inject`, `@Strategy` and a value import of the
  * `@Kafka` class.
  *
  * Detection is exact: the `@Kafka` services are the components whose class extends
@@ -46,15 +47,18 @@ const isKafkaService = (component: ArchComponent): boolean => component.Class.pr
 export const kafkaServicesInjectedOnlyIntoServices = (app: ArchProject): ArchRule =>
   app
     .rule(
-      'Kafka services are injected only into services and @Config components',
-      app.components().except(app.services().or(app.configs())),
+      'Kafka services are injected only into @Service, @Component and @Config classes',
+      app
+        .components()
+        .except(app.services().or(app.configs()))
+        .that('is not a plain @Component', (component) => component.kind !== 'component'),
       (caller) =>
         caller.dependencies.flatMap((dependency) =>
           dependency.targets.filter(isKafkaService).map((target) => ({
             message:
               `${caller.name} ${dependency.kind === 'import' ? 'imports' : 'injects'} the Kafka service ${target.name}` +
               `${dependency.field ? ` (field ${dependency.field})` : ''}; ` +
-              `move the Kafka call into a @Service and inject that service instead`,
+              `move the Kafka call into a @Service or @Component and inject that instead`,
             line: dependency.line,
           })),
         ),

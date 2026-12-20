@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { loadArchProject, presets } from '@asenajs/asena/arch';
 import type { ArchProject } from '@asenajs/asena/arch';
 import {
+  Component,
   Config,
   Controller,
   MessageController,
@@ -10,7 +11,7 @@ import {
   Service,
   WebSocket,
 } from '@asenajs/asena/decorators';
-import { Inject } from '@asenajs/asena/decorators/ioc';
+import { Implements, Inject, Strategy } from '@asenajs/asena/decorators/ioc';
 import { kafkaRules, kafkaServicesInjectedOnlyIntoServices } from '../../lib/arch';
 import { AsenaKafkaService } from '../../lib/AsenaKafkaService';
 import { Kafka } from '../../lib/decorators';
@@ -87,6 +88,28 @@ class AuditMiddleware {
   }
 }
 
+@Component('KafkaPublisher')
+class KafkaPublisher {
+  @Inject(AppKafka)
+  public kafka!: AppKafka;
+}
+
+@Controller({ path: '/publish', name: 'PublishController' })
+class PublishController {
+  @Inject(KafkaPublisher)
+  public publisher!: KafkaPublisher;
+}
+
+@Implements('EventBroker')
+@Kafka({ config: CONFIG, name: 'BrokerKafka' })
+class BrokerKafka extends AsenaKafkaService {}
+
+@Controller({ path: '/broadcast', name: 'BroadcastController' })
+class BroadcastController {
+  @Strategy('EventBroker')
+  public brokers!: BrokerKafka[];
+}
+
 @Service('UserService')
 class UserService {}
 
@@ -107,10 +130,12 @@ describe('kafkaServicesInjectedOnlyIntoServices', () => {
     expect(violations.map((v) => [v.subject, v.message])).toEqual([
       [
         'OrderController',
-        'OrderController injects the Kafka service AppKafka (field kafka); move the Kafka call into a @Service and inject that service instead',
+        'OrderController injects the Kafka service AppKafka (field kafka); move the Kafka call into a @Service or @Component and inject that instead',
       ],
     ]);
-    expect(violations[0].rule).toContain('Kafka services are injected only into services and @Config components');
+    expect(violations[0].rule).toContain(
+      'Kafka services are injected only into @Service, @Component and @Config classes',
+    );
     expect(() => app.verify([kafkaServicesInjectedOnlyIntoServices(app)])).toThrow(
       'producing and consuming Kafka messages belongs in the service layer',
     );
@@ -127,6 +152,33 @@ describe('kafkaServicesInjectedOnlyIntoServices', () => {
       ['LiveSocket', 'LiveSocket injects the Kafka service AppKafka (field kafka)'],
       ['OrderListener', 'OrderListener injects the Kafka service EventsKafka (field events)'],
     ]);
+  });
+
+  test('a @Component helper wrapping Kafka passes, because the docs make the @Kafka service injectable outside entry points; a controller beside it still fails', async () => {
+    const app = await load([AppKafka, KafkaPublisher, PublishController, OrderController, AuditService]);
+
+    const [publisher] = app.components().named('KafkaPublisher').toArray();
+
+    expect(publisher.kind).toBe('component');
+    expect(publisher.dependencies.map((d) => d.targets.map((t) => t.name))).toEqual([['AppKafka']]);
+    expect(
+      kafkaServicesInjectedOnlyIntoServices(app)
+        .check()
+        .map((v) => v.subject),
+    ).toEqual(['OrderController']);
+  });
+
+  test('a @Strategy over an interface a @Kafka service implements is the same direct edge and is reported', async () => {
+    const app = await load([BrokerKafka, BroadcastController]);
+
+    const [controller] = app.components().named('BroadcastController').toArray();
+
+    expect(controller.dependencies.map((d) => d.kind)).toEqual(['strategy']);
+    expect(
+      kafkaServicesInjectedOnlyIntoServices(app)
+        .check()
+        .map((v) => [v.subject, v.message.split(';')[0]]),
+    ).toEqual([['BroadcastController', 'BroadcastController injects the Kafka service BrokerKafka (field brokers)']]);
   });
 
   test('a @Kafka service registered under a custom name is matched by its class, not by its name', async () => {
