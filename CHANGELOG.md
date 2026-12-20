@@ -1,5 +1,11 @@
 # @asenajs/asena-kafka
 
+## 4.1.0
+
+### Minor Changes
+
+- 5f54b72: Add `@asenajs/asena-kafka/arch` architecture rules
+
 ## 4.0.3
 
 ### Patch Changes
